@@ -40,3 +40,7 @@ In essence, the project is a comprehensive, secure, and scalable AI-powered plat
 ## Technical Solution Design
 
 For more detailed information, please see the [GCP Technical Solution Design](GCP%20Technical%20Solution%20Design%20_%20All-in-One%20AI%20for%20Shopping%20Platform%20_%20Nov%202025.md).
+
+## Development Roadmap
+
+For a detailed development plan, please see the [Development Roadmap](development_roadmap.md).
