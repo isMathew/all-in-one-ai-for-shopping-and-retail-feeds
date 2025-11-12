@@ -14,3 +14,7 @@ client_secret.json
 Flask ad-hoc SSL certificate
 
 *.pem
+
+Local user data storage
+
+user_data/
