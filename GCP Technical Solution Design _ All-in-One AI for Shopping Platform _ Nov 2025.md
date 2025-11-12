@@ -38,7 +38,8 @@ Prepared by: TRKKN
    6.1. Monitoring, Logging & Alerting  
    6.2. Backup and Disaster Recovery  
    6.3. CI/CD & Automation  
-7. [**GCP Services Utilized**](https://www.google.com/search?q=%237-gcp-services-utilized)
+7. GCP Services Utilized
+8. Appendix
 
 ### 
 
@@ -88,7 +89,7 @@ This document does *not* cover:
 
 This diagram illustrates the user-centric, multi-tenant architecture. It introduces **Firestore** for user state and **Cloud KMS** for encrypting user credentials.
 
-### ![][image1]
+![High-Level Architecture Diagram](ia_diagram.png)
 
 ### **3\. Core Platform Services & Workflow**
 
