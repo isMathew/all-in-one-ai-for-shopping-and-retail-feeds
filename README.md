@@ -44,3 +44,7 @@ For more detailed information, please see the [GCP Technical Solution Design](GC
 ## Development Roadmap
 
 For a detailed development plan, please see the [Development Roadmap](development_roadmap.md).
+
+## Deployment
+
+For instructions on how to deploy the application and its infrastructure, please see the [Deployment Guide](DEPLOYMENT_GUIDE.md).

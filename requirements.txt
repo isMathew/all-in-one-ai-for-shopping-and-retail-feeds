@@ -1,0 +1,19 @@
+# Web Framework
+Flask==3.0.0
+
+# SSL Certificate Generation
+# Required for ad-hoc HTTPS server
+cryptography
+
+# Testing
+pytest==8.0.0
+
+# Google Cloud & Auth Libraries
+google-api-python-client
+google-auth
+google-auth-oauthlib
+google-cloud-storage
+google-cloud-bigquery
+google-cloud-kms
+google-cloud-firestore
+requests

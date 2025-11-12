@@ -1,0 +1,16 @@
+Python virtual environment
+
+.venv/
+venv/
+*.pyc
+pycache/
+
+Google OAuth 2.0 client secrets file
+
+!NEVER commit this file to a public repository!
+
+client_secret.json
+
+Flask ad-hoc SSL certificate
+
+*.pem
