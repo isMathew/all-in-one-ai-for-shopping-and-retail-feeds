@@ -17,6 +17,7 @@ gemini_api_key.json
 Flask ad-hoc SSL certificate
 
 *.pem
+*.key
 
 Local user data storage
 
