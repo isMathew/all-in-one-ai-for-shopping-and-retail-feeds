@@ -1,29 +1,43 @@
 import os
 import json
-# Import jsonify
-from flask import Flask, request, redirect, session, url_for, render_template_string, jsonify
+import csv
+import io
+import re
+# --- UPDATED Imports ---
+from flask import (
+    Flask, request, redirect, session, url_for, 
+    render_template_string, jsonify, send_from_directory
+)
 from google_auth_oauthlib.flow import Flow
 import google.auth.transport.requests
 from google.oauth2 import id_token
 from datetime import datetime
-import re
 
-# --- NEW: Import the Gemini service ---
+# Import our microservices
 import merchant_center_service
 import gemini_service
 
 app = Flask(__name__)
 app.secret_key = 'super-secret-key-for-dev' 
 
+# --- *** FIX 1: Define the absolute project root *** ---
+# app.root_path is the 'app' folder. Go one level up to the project root.
+PROJECT_ROOT = os.path.abspath(os.path.join(app.root_path, '..'))
+
 # --- Constants for local data storage ---
-USER_DATA_DIR = "user_data"
+# --- *** FIX 2: Use the absolute path for all file storage *** ---
+USER_DATA_DIR = os.path.join(PROJECT_ROOT, "user_data")
 BASKET_FILE = "basket.json" 
+SUPPLEMENTAL_FEEDS_DIR = "supplemental_feeds" 
 
 if not os.path.exists(USER_DATA_DIR):
     os.makedirs(USER_DATA_DIR)
 
+# --- OAuth 2.0 Setup ---
 CLIENT_SECRETS_FILE = "client_secret.json"
-if not os.path.exists(CLIENT_SECRETS_FILE):
+# --- *** FIX: Use PROJECT_ROOT to find config files *** ---
+client_secrets_path = os.path.join(PROJECT_ROOT, CLIENT_SECRETS_FILE)
+if not os.path.exists(client_secrets_path):
     raise FileNotFoundError(
         f"'{CLIENT_SECRETS_FILE}' not found. Please create and place it in the project root."
     )
@@ -36,7 +50,7 @@ SCOPES = [
 ]
 
 flow = Flow.from_client_secrets_file(
-    CLIENT_SECRETS_FILE,
+    client_secrets_path, # Use the absolute path
     scopes=SCOPES,
     redirect_uri='https.127.0.0.1:8080/callback'
 )
@@ -50,33 +64,42 @@ def is_logged_in():
 def get_user_dir():
     """Gets the current user's data directory path."""
     if is_logged_in():
-        return os.path.join(USER_DATA_DIR, session['user_id'])
+        user_dir = os.path.join(USER_DATA_DIR, session['user_id'])
+        if not os.path.exists(user_dir): # Ensure it exists
+             os.makedirs(user_dir)
+        return user_dir
     return None
 
-# --- NEW: Basket Read/Write Functions ---
+def get_feeds_dir():
+    """Gets the user's supplemental feeds directory, creating it if needed."""
+    user_dir = get_user_dir()
+    if not user_dir:
+        return None
+    feeds_dir = os.path.join(user_dir, SUPPLEMENTAL_FEEDS_DIR)
+    if not os.path.exists(feeds_dir):
+        os.makedirs(feeds_dir)
+    return feeds_dir
+
 def read_basket():
     """Reads the user's basket from their basket.json file."""
     user_dir = get_user_dir()
     if not user_dir:
-        return {} # Not logged in
-        
+        return {}
     basket_path = os.path.join(user_dir, BASKET_FILE)
     if not os.path.exists(basket_path):
-        return {} # No basket file yet
-    
+        return {}
     try:
         with open(basket_path, 'r', encoding='utf-8') as f:
             return json.load(f)
     except (IOError, json.JSONDecodeError) as e:
         print(f"Error reading basket for user {session['user_id']}: {e}")
-        return {} # Corrupted file
+        return {}
 
 def write_basket(basket_data):
     """Writes the user's basket data to their basket.json file."""
     user_dir = get_user_dir()
     if not user_dir:
-        return # Not logged in, can't write
-        
+        return
     basket_path = os.path.join(user_dir, BASKET_FILE)
     try:
         with open(basket_path, 'w', encoding='utf-8') as f:
@@ -85,9 +108,7 @@ def write_basket(basket_data):
         print(f"Error writing basket for user {session['user_id']}: {e}")
 
 # --- Page Templates (as strings) ---
-# We define templates here for simplicity. In a larger app, these would be .html files.
 
-# Base styles and layout
 base_template_header = """
 <!DOCTYPE html>
 <html lang="en">
@@ -101,7 +122,7 @@ base_template_header = """
         header { padding: 20px 30px; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; align-items: center; }
         header h1 { margin: 0; color: #111; font-size: 24px; }
         header a { text-decoration: none; color: #007aff; font-weight: 500; }
-        /* --- NEW: Basket Link Style --- */
+        header .nav-links { display: flex; gap: 15px; align-items: center; }
         header .basket-link { 
             background: #007aff; color: white; padding: 8px 12px; border-radius: 6px; 
             text-decoration: none; font-weight: 500;
@@ -120,6 +141,10 @@ base_template_header = """
         .item code { font-family: monospace; background: #eee; padding: 2px 4px; border-radius: 4px; }
         .error { color: #d93025; background: #fbe9e7; border: 1px solid #d93025; padding: 15px; border-radius: 6px; }
         textarea { width: 100%; min-height: 100px; padding: 12px; border: 1px solid #ccc; border-radius: 6px; font-size: 16px; box-sizing: border-box; }
+        input[type="text"] {
+             width: 100%; padding: 10px; font-size: 14px; border: 1px solid #ccc;
+             border-radius: 6px; box-sizing: border-box;
+        }
         button, .button { 
             background-color: #007aff; color: white; border: none; padding: 12px 20px; 
             border-radius: 6px; font-size: 16px; font-weight: 600; cursor: pointer; 
@@ -128,11 +153,7 @@ base_template_header = """
         button:hover, .button:hover { background-color: #0056b3; }
         .button.secondary { background-color: #6c757d; }
         .button.secondary:hover { background-color: #5a6268; }
-        /* --- NEW: AI Button Style --- */
-        .button.ai { 
-            background-color: #34a853; 
-            float: right; /* Position it nicely */
-        }
+        .button.ai { background-color: #34a853; float: right; }
         .button.ai:hover { background-color: #2c8c45; }
         .button[disabled] { background-color: #ccc; cursor: not-allowed; }
         
@@ -149,7 +170,6 @@ base_template_header = """
         .product-details td { text-align: left; padding: 4px 8px; vertical-align: top; word-break: break-all; }
         .product-details::after { content: ""; display: table; clear: both; }
         
-        /* --- NEW: Edit Form Styles --- */
         .edit-form-grid { display: grid; grid-template-columns: 1fr 1fr; grid-gap: 20px; }
         .form-group { margin-bottom: 15px; }
         .form-group label { display: block; font-weight: 600; margin-bottom: 5px; }
@@ -161,6 +181,23 @@ base_template_header = """
         .col-original { background: #f8f9fa; border: 1px solid #e9ecef; padding: 20px; border-radius: 6px; }
         .col-modified { background: #fff; border: 1px solid #e9ecef; padding: 20px; border-radius: 6px; }
         .col-original input, .col-original textarea { background: #e9ecef; cursor: not-allowed; }
+        
+        .select-all-bar {
+            background: #f1f1f1;
+            padding: 12px 15px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .select-all-bar label {
+            font-weight: 600; 
+            font-size: 16px;
+            flex-grow: 1; /* Pushes links to the right */
+        }
+        .select-all-bar a {
+            font-size: 14px;
+            cursor: pointer;
+        }
     </style>
 </head>
 <body>
@@ -177,9 +214,13 @@ base_template_footer = """
 profile_template = base_template_header + """
     <header>
         <h1>Hello, {{ user_name }}!</h1>
-        <a href="{{ url_for('view_basket') }}" class="basket-link">Basket ({{ basket_count }})</a>
+        <div class="nav-links">
+            <a href="{{ url_for('view_feeds') }}">Supplemental Feeds</a>
+            <a href="{{ url_for('view_basket') }}" class="basket-link">Basket ({{ basket_count }})</a>
+        </div>
     </header>
     <main>
+        <!-- Merchant Center Section -->
         <div class="section">
             <h2>Your Merchant Center Accounts</h2>
             {% if mc_data.status == 'success' %}
@@ -202,7 +243,7 @@ profile_template = base_template_header + """
                 </div>
             {% endif %}
         </div>
-
+        <!-- File Note Section -->
         <div class="section">
             <h2>Save a new note</h2>
             <form action="/profile" method="POST">
@@ -211,7 +252,6 @@ profile_template = base_template_header + """
                 <button type="submit">Save Note</button>
             </form>
         </div>
-        
         <div class="section">
             <h2>Your Saved Notes</h2>
             <div class="item-list">
@@ -229,21 +269,20 @@ profile_template = base_template_header + """
         </div>
 """ + base_template_footer
 
-
-# --- *** NEW UNIFIED TEMPLATE *** ---
-# This one template renders EITHER products OR sub-accounts
 account_view_template = base_template_header + """
     <header>
         <h1>{{ title }}</h1>
-        <a href="{{ url_for('view_basket') }}" class="basket-link">Basket ({{ basket_count }})</a>
+        <div class="nav-links">
+            <a href="{{ url_for('view_feeds') }}">Supplemental Feeds</a>
+            <a href="{{ url_for('view_basket') }}" class="basket-link">Basket ({{ basket_count }})</a>
+        </div>
     </header>
     <main>
         <div class="breadcrumb">
             <a href="{{ url_for('profile') }}">All Accounts</a> &gt; {{ title }}
         </div>
-        
         {% if data.status == 'success' %}
-            
+            <!-- Show Sub-accounts -->
             {% if data.type == 'subaccounts' %}
             <div class="section">
                 <h2>Sub-accounts</h2>
@@ -260,7 +299,7 @@ account_view_template = base_template_header + """
                 {% endif %}
                 </div>
             </div>
-            
+            <!-- Show Products -->
             {% elif data.type == 'products' %}
             <div class="section">
                 <h2>Products (First 100)</h2>
@@ -278,9 +317,9 @@ account_view_template = base_template_header + """
                             </div>
                             <a href="{{ url_for('edit_product', account_id=account_id, product_id=product.id) }}" class="button secondary">Optimize</a>
                         </div>
-                        
                         <div class="product-details" id="details-{{ product.id }}">
-                            </div>
+                            <!-- Details will be loaded here by JavaScript -->
+                        </div>
                     </div>
                     {% endfor %}
                 {% else %}
@@ -289,51 +328,38 @@ account_view_template = base_template_header + """
                 </div>
             </div>
             {% endif %}
-
         {% else %}
+            <!-- Show Error -->
             <div class="error">
                 <strong>Error fetching account data:</strong><br>
                 {{ data.message }}
             </div>
         {% endif %}
-
     <script>
-    // Store the account ID in a global JS var from the data attribute
     const currentAccountId = document.getElementById('product-list') ? document.getElementById('product-list').dataset.accountId : null;
-
     async function toggleProductDetails(productId, targetId) {
-        if (!currentAccountId) return; // Safety check
-        
+        if (!currentAccountId) return;
         const detailsDiv = document.getElementById(targetId);
-        
-        // --- 1. Toggle visibility ---
         if (detailsDiv.classList.contains('visible')) {
             detailsDiv.classList.remove('visible');
-            detailsDiv.style.display = 'none'; // Use style for immediate effect
-            return; // Close if already open
+            detailsDiv.style.display = 'none';
+            return;
         }
-
-        // --- 2. Show loading spinner ---
         detailsDiv.innerHTML = '<p>Loading details...</p>';
         detailsDiv.style.display = 'block';
         detailsDiv.classList.add('visible');
-
         try {
-            // --- 3. Fetch data from our new API endpoint ---
             const response = await fetch(`/api/account/${currentAccountId}/product/${productId}`);
             if (!response.ok) {
                 const errorData = await response.json();
                 throw new Error(errorData.message || 'Failed to fetch product details.');
             }
             const data = await response.json();
-
-            // --- 4. Build and render the HTML ---
             if (data.status === 'success') {
                 let html = '';
                 if (data.image_link) {
                     html += `<img src="${data.image_link}" alt="Product Image">`;
                 }
-                
                 html += '<table>';
                 if (data.metadata) {
                     for (const item of data.metadata) {
@@ -345,12 +371,10 @@ account_view_template = base_template_header + """
                     }
                 }
                 html += '</table>';
-                
                 detailsDiv.innerHTML = html;
             } else {
                 throw new Error(data.message);
             }
-
         } catch (error) {
             detailsDiv.innerHTML = `<p style="color: red;">Error: ${error.message}</p>`;
         }
@@ -358,11 +382,13 @@ account_view_template = base_template_header + """
     </script>
 """ + base_template_footer
 
-# --- *** NEW EDIT PAGE TEMPLATE *** ---
 edit_product_template = base_template_header + """
     <header>
         <h1>Optimize Product</h1>
-        <a href="{{ url_for('view_basket') }}" class="basket-link">Basket ({{ basket_count }})</a>
+        <div class="nav-links">
+            <a href="{{ url_for('view_feeds') }}">Supplemental Feeds</a>
+            <a href="{{ url_for('view_basket') }}" class="basket-link">Basket ({{ basket_count }})</a>
+        </div>
     </header>
     <main>
         <div class="breadcrumb">
@@ -370,9 +396,9 @@ edit_product_template = base_template_header + """
             <a href="{{ url_for('view_account', account_id=account_id) }}">{{ original.get('title', 'Products') }}</a> &gt; 
             Optimize
         </div>
-        
         <form action="{{ url_for('edit_product', account_id=account_id, product_id=product_id) }}" method="POST">
             <div class="edit-form-grid">
+                <!-- Original Version -->
                 <div class="col-original">
                     <h2>Original</h2>
                     <div class="form-group">
@@ -384,14 +410,13 @@ edit_product_template = base_template_header + """
                         <textarea id="original_description" readonly>{{ original.get('description', '') }}</textarea>
                     </div>
                 </div>
-                
+                <!-- Modified Version -->
                 <div class="col-modified">
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <h2>Optimized (Editable)</h2>
                         <button type="button" class="button ai" id="ai-button" onclick="runGeminiOptimization()">Optimize with AI</button>
                     </div>
                     <div id="ai-status" style="font-size: 14px; margin-bottom: 15px;"></div>
-                    
                     <div class="form-group">
                         <label for="title">Title</label>
                         <input type="text" id="modified_title" name="title" value="{{ modified.get('title', '') }}">
@@ -402,28 +427,20 @@ edit_product_template = base_template_header + """
                     </div>
                 </div>
             </div>
-            
             <br>
             <button type="submit">Save to Basket</button>
             <a href="{{ url_for('view_account', account_id=account_id) }}" class="button secondary">Cancel</a>
         </form>
-        
     <script>
         async function runGeminiOptimization() {
             const aiButton = document.getElementById('ai-button');
             const aiStatus = document.getElementById('ai-status');
-            
-            // Get original data from the readonly fields
             const originalTitle = document.getElementById('original_title').value;
             const originalDescription = document.getElementById('original_description').value;
-
-            // Disable button and show loading
             aiButton.disabled = true;
             aiButton.innerText = "Optimizing...";
             aiStatus.innerText = "Calling Gemini API, this may take a moment...";
-
             try {
-                // Call our new API endpoint
                 const response = await fetch("{{ url_for('api_optimize_product', account_id=account_id, product_id=product_id) }}", {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -432,16 +449,12 @@ edit_product_template = base_template_header + """
                         description: originalDescription
                     })
                 });
-
                 if (!response.ok) {
                     const errorData = await response.json();
                     throw new Error(errorData.message || 'API call failed');
                 }
-
                 const data = await response.json();
-                
                 if (data.status === 'success') {
-                    // --- SUCCESS: Populate the form fields ---
                     document.getElementById('modified_title').value = data.title;
                     document.getElementById('modified_description').value = data.description;
                     aiStatus.innerText = "Optimization complete!";
@@ -449,13 +462,11 @@ edit_product_template = base_template_header + """
                 } else {
                     throw new Error(data.message);
                 }
-
             } catch (error) {
                 console.error("Gemini optimization error:", error);
                 aiStatus.innerText = `Error: ${error.message}`;
                 aiStatus.style.color = "#d93025";
             } finally {
-                // Re-enable the button
                 aiButton.disabled = false;
                 aiButton.innerText = "Optimize with AI";
             }
@@ -463,11 +474,14 @@ edit_product_template = base_template_header + """
     </script>
 """ + base_template_footer
 
-# --- *** NEW BASKET PAGE TEMPLATE *** ---
+# --- *** UPDATED BASKET PAGE TEMPLATE *** ---
 basket_template = base_template_header + """
     <header>
         <h1>Your Basket</h1>
-        <a href="{{ url_for('view_basket') }}" class="basket-link">Basket ({{ basket_count }})</a>
+        <div class="nav-links">
+            <a href="{{ url_for('view_feeds') }}">Supplemental Feeds</a>
+            <a href="{{ url_for('view_basket') }}" class="basket-link">Basket ({{ basket_count }})</a>
+        </div>
     </header>
     <main>
         <div class="breadcrumb">
@@ -477,20 +491,99 @@ basket_template = base_template_header + """
         <div class="section">
             <h2>Products to Optimize</h2>
             {% if basket %}
+                <form action="{{ url_for('generate_feed') }}" method="POST">
+                    <div style="margin-bottom: 20px;">
+                        <label for="feed_name" style="font-weight: 600; margin-right: 10px;">Feed Name:</label>
+                        <input type="text" id="feed_name" name="feed_name" placeholder="e.g., 'spring_sale_optimizations'" required 
+                               style="width: 300px; display: inline-block; padding: 10px; font-size: 14px; border: 1px solid #ccc; border-radius: 6px;">
+                    </div>
+                    
+                    <div class="item-list">
+                        <!-- *** UPDATED: Select All / Select None Bar *** -->
+                        <div class="item select-all-bar">
+                            <input type="checkbox" id="select-all" style="margin-right: 5px;">
+                            <label for="select-all">Select All</label>
+                            <!-- *** NEW: Select None Link *** -->
+                            <a href="#" onclick="toggleCheckboxes(false); return false;">Select None</a>
+                        </div>
+                        
+                        {% for product_id, product in basket.items() %}
+                        <div class="item">
+                            <input type="checkbox" name="selected_products" value="{{ product_id }}" id="prod-{{ product_id }}" style="margin-right: 10px;">
+                            <label for="prod-{{ product_id }}">
+                                <h3><a href="{{ url_for('edit_product', account_id=product.account_id, product_id=product_id) }}">{{ product.title }}</a></h3>
+                                <p>Account ID: <code>{{ product.account_id }}</code> | Product ID: <code>{{ product.product_id }}</code></p>
+                            </label>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    <br>
+                    <button type="submit">Generate Supplemental Feed</button>
+                    <a href="{{ url_for('clear_basket') }}" class="button secondary">Clear Basket</a>
+                </form>
+                
+                <!-- *** UPDATED: JavaScript for "Select All" / "Select None" *** -->
+                <script>
+                function toggleCheckboxes(checked) {
+                    var checkboxes = document.querySelectorAll('input[name="selected_products"]');
+                    for (var checkbox of checkboxes) {
+                        checkbox.checked = checked;
+                    }
+                    // Also update the 'select-all' checkbox itself
+                    document.getElementById('select-all').checked = checked;
+                }
+                
+                document.getElementById('select-all').onclick = function() {
+                    toggleCheckboxes(this.checked);
+                }
+                
+                document.querySelectorAll('input[name="selected_products"]').forEach(function(checkbox) {
+                    checkbox.onclick = function() {
+                        if (!this.checked) {
+                            document.getElementById('select-all').checked = false;
+                        }
+                    };
+                });
+                </script>
+                
+            {% else %}
+                <p>Your basket is empty. Find a product to optimize!</p>
+            {% endif %}
+        </div>
+""" + base_template_footer
+
+# --- *** NEW FEEDS PAGE TEMPLATE *** ---
+feeds_template = base_template_header + """
+    <header>
+        <h1>Supplemental Feeds</h1>
+        <div class="nav-links">
+            <a href="{{ url_for('view_feeds') }}">Supplemental Feeds</a>
+            <a href="{{ url_for('view_basket') }}" class="basket-link">Basket ({{ basket_count }})</a>
+        </div>
+    </header>
+    <main>
+        <div class="breadcrumb">
+            <a href="{{ url_for('profile') }}">Profile</a> &gt; Supplemental Feeds
+        </div>
+        
+        <div class="section">
+            <h2>Your Generated Feeds</h2>
+            {% if feeds %}
                 <div class="item-list">
-                {% for product_id, product in basket.items() %}
+                {% for feed in feeds %}
                 <div class="item">
-                    <h3><a href="{{ url_for('edit_product', account_id=product.account_id, product_id=product_id) }}">{{ product.title }}</a></h3>
-                    <p>Account ID: <code>{{ product.account_id }}</code> | Product ID: <code>{{ product.product_id }}</code></p>
-                    <p><strong>New Title:</strong> {{ product.title }}</p>
-                    <p><strong>New Description:</strong> {{ product.description[:100] }}...</p>
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <div>
+                            <h3>{{ feed.name }}</h3>
+                            <p>Created: {{ feed.created }}</p>
+                        </div>
+                        <a href="{{ url_for('download_feed', filename=feed.name) }}" class="button secondary">Download</a>
+                    </div>
                 </div>
                 {% endfor %}
                 </div>
-                <br>
-                <a href="{{ url_for('clear_basket') }}" class="button secondary">Clear Basket</a>
             {% else %}
-                <p>Your basket is empty. Find a product to optimize!</p>
+                <p>You haven't generated any supplemental feeds yet. Go to your <a href="{{ url_for('view_basket') }}">basket</a> to create one.</p>
             {% endif %}
         </div>
 """ + base_template_footer
@@ -563,12 +656,8 @@ def profile():
 
     user_id = session['user_id']
     user_name = session.get('user_name', 'User')
-    user_dir = get_user_dir() # Use helper
+    user_dir = get_user_dir()
 
-    if not os.path.exists(user_dir):
-        os.makedirs(user_dir)
-
-    # Handle POST for file saving (local notes)
     if request.method == 'POST':
         content = request.form.get('content')
         if content:
@@ -582,8 +671,6 @@ def profile():
         return redirect(url_for('profile'))
 
     # Handle GET
-    
-    # 1. Get local files
     user_files = []
     try:
         filenames = os.listdir(user_dir)
@@ -599,10 +686,7 @@ def profile():
     except Exception as e:
         return f"Error reading user file directory: {e}", 500
 
-    # 2. Get Merchant Center Accounts
     mc_data = merchant_center_service.get_merchant_accounts(session['credentials'])
-    
-    # --- UPDATED: Get basket from file ---
     basket = read_basket()
     
     return render_template_string(
@@ -611,29 +695,22 @@ def profile():
         user_name=user_name, 
         files=user_files, 
         mc_data=mc_data,
-        basket_count=len(basket) # Pass basket count to template
+        basket_count=len(basket)
     )
 
-# --- *** NEW UNIFIED ROUTE *** ---
 @app.route("/account/<account_id>")
 def view_account(account_id):
     """
     "Smart" dispatch route.
-    It calls the service to figure out what to display
-    (products or sub-accounts) and renders the correct view.
     """
     if not is_logged_in():
         return redirect(url_for('index'))
     
-    # Call the new "smart" service function
     view_data = merchant_center_service.get_account_view_data(
         session['credentials'], 
         account_id
     )
-    
     title = view_data.get('account_name', 'Account Details')
-    
-    # --- UPDATED: Get basket from file ---
     basket = read_basket()
     
     return render_template_string(
@@ -641,10 +718,9 @@ def view_account(account_id):
         title=title,
         data=view_data,
         account_id=account_id,
-        basket_count=len(basket) # Pass basket count
+        basket_count=len(basket)
     )
 
-# --- *** NEW/UPDATED: Edit Product Route *** ---
 @app.route("/account/<account_id>/product/<product_id>", methods=['GET', 'POST'])
 def edit_product(account_id, product_id):
     """
@@ -654,32 +730,20 @@ def edit_product(account_id, product_id):
     if not is_logged_in():
         return redirect(url_for('index'))
 
-    # --- UPDATED: Get basket from file ---
     basket = read_basket()
     
-    # --- Handle POST (Save to Basket) ---
     if request.method == 'POST':
-        # Get data from the editable form
         modified_data = {
             'account_id': account_id,
-            'product_id': product_id, # This is the REST ID (e.g., online:en:US:12345)
+            'product_id': product_id,
             'title': request.form.get('title'),
             'description': request.form.get('description'),
-            # We can add more fields here later
         }
-        
-        # Add/update this product in the basket
         basket[product_id] = modified_data
-        
-        # --- UPDATED: Write basket to file ---
         write_basket(basket)
-        
-        # Redirect to the main account view
         return redirect(url_for('view_account', account_id=account_id))
 
-    # --- Handle GET (Show Edit Page) ---
-    
-    # 1. Fetch the full, original product data
+    # Handle GET
     product_data = merchant_center_service.get_full_product(
         session['credentials'],
         account_id,
@@ -698,13 +762,9 @@ def edit_product(account_id, product_id):
         
     original_product = product_data.get('product', {})
     
-    # 2. Check if this product is *already* in our basket
     if product_id in basket:
-        # If yes, load the *modified* data to pre-fill the form
         modified_product = basket[product_id]
     else:
-        # If no, pre-fill the form with the *original* data
-        # We NO LONGER call Gemini on page load
         modified_product = {
             'title': original_product.get('title', ''),
             'description': original_product.get('description', '')
@@ -720,14 +780,12 @@ def edit_product(account_id, product_id):
         basket_count=len(basket)
     )
 
-# --- *** NEW: Basket Routes *** ---
 @app.route("/basket")
 def view_basket():
     """Shows the contents of the basket."""
     if not is_logged_in():
         return redirect(url_for('index'))
         
-    # --- UPDATED: Get basket from file ---
     basket = read_basket()
     
     return render_template_string(
@@ -742,14 +800,168 @@ def clear_basket():
     """Clears all items from the basket."""
     if not is_logged_in():
         return redirect(url_for('index'))
-    
-    # --- UPDATED: Write an empty basket to the file ---
     write_basket({})
-    
     return redirect(url_for('view_basket'))
 
+# --- *** UPDATED: Supplemental Feed Routes *** ---
 
-# --- API Endpoint (Unchanged) ---
+@app.route("/basket/generate", methods=['POST'])
+def generate_feed():
+    """Generates a supplemental feed CSV from selected basket items."""
+    if not is_logged_in():
+        return redirect(url_for('index'))
+        
+    selected_product_ids = request.form.getlist('selected_products')
+    feed_name = request.form.get('feed_name', 'supplemental-feed')
+    
+    if not selected_product_ids:
+        # Handle no products selected
+        return redirect(url_for('view_basket'))
+        
+    basket = read_basket()
+    feeds_dir = get_feeds_dir()
+    
+    # --- *** UPDATED: More comprehensive headers *** ---
+    headers = [
+        'id', 'offerId', 'title', 'description', 'link', 'imageLink', 
+        'price', 'sale_price', 'availability', 'condition', 
+        'googleProductCategory', 'brand', 'gtin', 'mpn'
+    ]
+    products_for_csv = []
+    
+    for product_id in selected_product_ids:
+        if product_id in basket:
+            modified_data = basket[product_id]
+            account_id = modified_data['account_id']
+            
+            # We must re-fetch the original product to get all its data
+            product_data = merchant_center_service.get_full_product(
+                session['credentials'], account_id, product_id
+            )
+            
+            if product_data['status'] == 'success':
+                original_product = product_data.get('product', {})
+                
+                # Helper function to safely extract nested price
+                def get_price(price_obj):
+                    if price_obj:
+                        return f"{price_obj.get('value')} {price_obj.get('currency')}"
+                    return None
+
+                # --- *** UPDATED: Build a full product row *** ---
+                product_row = {
+                    'id': original_product.get('id'), # The crucial REST ID
+                    'offerId': original_product.get('offerId'),
+                    'title': original_product.get('title'),
+                    'description': original_product.get('description'),
+                    'link': original_product.get('link'),
+                    'imageLink': original_product.get('imageLink'),
+                    'price': get_price(original_product.get('price')),
+                    'sale_price': get_price(original_product.get('salePrice')),
+                    'availability': original_product.get('availability'),
+                    'condition': original_product.get('condition'),
+                    'googleProductCategory': original_product.get('googleProductCategory'),
+                    'brand': original_product.get('brand'),
+                    'gtin': original_product.get('gtin'),
+                    'mpn': original_product.get('mpn')
+                }
+                
+                # --- *** UPDATED: Override with modified data *** ---
+                # Only override if the data exists in the basket
+                product_row['title'] = modified_data.get('title', product_row['title'])
+                product_row['description'] = modified_data.get('description', product_row['description'])
+                
+                products_for_csv.append(product_row)
+            else:
+                # Handle error (e.g., product deleted)
+                print(f"Could not fetch original data for product {product_id}")
+    
+    if not products_for_csv:
+        # Handle case where all fetches failed
+        return redirect(url_for('view_basket'))
+
+    # --- Create the CSV in memory ---
+    try:
+        # Sanitize filename
+        safe_name = re.sub(r'[^a-zA-Z0-9_-]', '_', feed_name)
+        filename = f"{safe_name}_{datetime.now().strftime('%Y%m%d%H%M%S')}.csv"
+        filepath = os.path.join(feeds_dir, filename)
+        
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=headers, extrasaction='ignore') # Ignore extra fields
+        writer.writeheader()
+        writer.writerows(products_for_csv)
+        
+        # Save the CSV file
+        with open(filepath, 'w', encoding='utf-8') as f:
+            f.write(output.getvalue())
+            
+        # Clear the items from the basket that were just processed
+        for product_id in selected_product_ids:
+            if product_id in basket:
+                del basket[product_id]
+        write_basket(basket)
+            
+    except Exception as e:
+        print(f"Error generating CSV: {e}")
+        return redirect(url_for('view_basket'))
+
+    # Redirect to the new feeds page
+    return redirect(url_for('view_feeds'))
+
+@app.route("/feeds")
+def view_feeds():
+    """Shows a list of generated supplemental feeds."""
+    if not is_logged_in():
+        return redirect(url_for('index'))
+    
+    feeds_dir = get_feeds_dir()
+    feed_files = []
+    
+    try:
+        filenames = os.listdir(feeds_dir)
+        for filename in sorted(filenames, reverse=True):
+            if filename.endswith(".csv"):
+                filepath = os.path.join(feeds_dir, filename)
+                # Get creation time
+                created_time = datetime.fromtimestamp(os.path.getctime(filepath))
+                feed_files.append({
+                    'name': filename,
+                    'created': created_time.strftime('%Y-%m-%d %H:%M')
+                })
+    except Exception as e:
+        print(f"Error reading feeds directory: {e}")
+        # Show an empty list
+        
+    basket = read_basket()
+    
+    return render_template_string(
+        feeds_template,
+        title="Supplemental Feeds",
+        feeds=feed_files,
+        basket_count=len(basket)
+    )
+    
+@app.route("/feeds/download/<path:filename>")
+def download_feed(filename):
+    """Securely downloads a specific feed file."""
+    if not is_logged_in():
+        return redirect(url_for('index'))
+        
+    feeds_dir = get_feeds_dir()
+    
+    # Use send_from_directory for security (prevents path traversal)
+    try:
+        return send_from_directory(
+            feeds_dir,
+            filename,
+            as_attachment=True
+        )
+    except FileNotFoundError:
+        return "File not found.", 404
+
+
+# --- API Endpoints (Unchanged) ---
 @app.route("/api/account/<account_id>/product/<product_id>")
 def api_get_product_details(account_id, product_id):
     """API endpoint to get details for a single product."""
@@ -767,8 +979,6 @@ def api_get_product_details(account_id, product_id):
     
     return jsonify(details_data)
 
-
-# --- *** NEW API ROUTE FOR GEMINI *** ---
 @app.route("/api/optimize-product/<account_id>/<product_id>", methods=['POST'])
 def api_optimize_product(account_id, product_id):
     """
@@ -778,61 +988,90 @@ def api_optimize_product(account_id, product_id):
         return jsonify({'status': 'error', 'message': 'Not authenticated'}), 401
     
     try:
-        # 1. Get the original data from the POST request
-        # We pass this from the client to avoid a second API call
         original_data = request.get_json()
         if not original_data:
-            # As a fallback, fetch it (slower, but more robust)
             product_data = merchant_center_service.get_full_product(
                 session['credentials'], account_id, product_id
             )
             if product_data['status'] == 'error':
                 return jsonify(product_data), 500
-            
             original_data = product_data['product']
 
-        # 2. Format the data for the LLM prompt
         product_string = (
             f"Title: {original_data.get('title', '')}\n"
             f"Description: {original_data.get('description', '')}"
         )
 
-        # 3. Call the Gemini service
         optim_response = gemini_service.get_seo_optimization(product_string)
         
         if optim_response['status'] == 'error':
             return jsonify(optim_response), 500
 
-        # 4. The response *text* is a JSON string. Parse it.
         try:
-            # Clean the text in case Gemini wraps it in ```json ... ```
             clean_json_text = optim_response['text'].strip().replace("```json", "").replace("```", "")
-            
             parsed_data = json.loads(clean_json_text)
-            
             return jsonify({
                 'status': 'success',
                 'title': parsed_data.get('title', ''),
                 'description': parsed_data.get('description', '')
             })
-            
         except json.JSONDecodeError as e:
             return jsonify({
                 'status': 'error', 
                 'message': f"Failed to parse AI response: {e}. Response was: {optim_response['text']}"
             }), 500
-            
     except Exception as e:
         return jsonify({'status': 'error', 'message': f"An unexpected error occurred: {e}"}), 500
-
 
 # --- Logout & Main (Unchanged) ---
 @app.route("/logout")
 def logout():
-    session.clear() # This clears the login session, but the basket.json file remains
+    session.clear() 
     return redirect(url_for('index'))
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
+    # --- *** FIX 3: Also find the adhoc certs using PROJECT_ROOT *** ---
+    # This ensures it runs regardless of where you start python from
+    cert_path = os.path.join(PROJECT_ROOT, 'adhoc.pem')
+    key_path = os.path.join(PROJECT_ROOT, 'adhoc.key')
+    ssl_context = (cert_path, key_path)
+
+    # Check if adhoc certs exist, if not, create them
+    if not os.path.exists(cert_path) or not os.path.exists(key_path):
+        print("Generating ad-hoc SSL certificate...")
+        try:
+            # Try to generate certs (requires 'cryptography' package)
+            from OpenSSL import crypto
+            k = crypto.PKey()
+            k.generate_key(crypto.TYPE_RSA, 4096)
+            cert = crypto.X509()
+            cert.get_subject().C = "US"
+            cert.get_subject().ST = "California"
+            cert.get_subject().L = "Mountain View"
+            cert.get_subject().O = "Google"
+            cert.get_subject().OU = "Dev"
+            cert.get_subject().CN = "127.0.0.1"
+            cert.set_serial_number(1000)
+            cert.gmtime_adj_notBefore(0)
+            cert.gmtime_adj_notAfter(10*365*24*60*60)
+            cert.set_issuer(cert.get_subject())
+            cert.set_pubkey(k)
+            cert.sign(k, 'sha256')
+            with open(cert_path, 'wb') as f:
+                f.write(crypto.dump_certificate(crypto.FILETYPE_PEM, cert))
+            with open(key_path, 'wb') as f:
+                f.write(crypto.dump_privatekey(crypto.FILETYPE_PEM, k))
+            print(f"Generated {cert_path} and {key_path}")
+        except ImportError:
+            print("\n--- WARNING ---")
+            print("Could not generate SSL certificate. 'pyOpenSSL' is required.")
+            print("Please run: pip install pyOpenSSL")
+            print("Running without SSL. OAuth may fail.")
+            ssl_context = None
+        except Exception as e:
+            print(f"Error generating certs: {e}")
+            ssl_context = None
+    
     print(f"Starting Flask server on https://127.0.0.1:{port}")
-    app.run(debug=True, host="0.0.0.0", port=port, ssl_context='adhoc')
+    app.run(debug=True, host="0.0.0.0", port=port, ssl_context=ssl_context)

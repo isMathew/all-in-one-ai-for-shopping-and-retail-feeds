@@ -4,6 +4,7 @@ Flask==3.0.0
 # SSL Certificate Generation
 # Required for ad-hoc HTTPS server
 cryptography
+cryptography pyOpenSSL
 
 # Testing
 pytest==8.0.0
