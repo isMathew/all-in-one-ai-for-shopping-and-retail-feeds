@@ -2,7 +2,6 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-# (No changes to _build_service or _handle_api_error)
 def _build_service(creds_dict):
     """A helper function to build the service object."""
     creds = Credentials.from_authorized_user_info(creds_dict)
@@ -19,7 +18,7 @@ def _handle_api_error(e):
     
     return {'status': 'error', 'message': f'An API error occurred: {e}'}
 
-# (No changes to get_merchant_accounts)
+# --- This is the main function for the /profile page ---
 def get_merchant_accounts(creds_dict):
     """
     Fetches ONLY the top-level Merchant Center accounts (MCAs or standalone)
@@ -58,7 +57,7 @@ def get_merchant_accounts(creds_dict):
     except Exception as e:
         return {'status': 'error', 'message': f'An unexpected error occurred: {e}'}
 
-# (No changes to _get_products or _get_sub_accounts)
+# --- These are now internal helper functions ---
 def _get_products(service, account_id):
     """Internal function to fetch products."""
     products_request = service.products().list(merchantId=account_id, maxResults=100)
@@ -86,7 +85,7 @@ def _get_sub_accounts(service, mca_id):
         })
     return sub_accounts
 
-# (No changes to get_account_view_data)
+# --- This is the NEW "smart" function for the account view pages ---
 def get_account_view_data(creds_dict, account_id):
     """
     Tries to get products. If it fails with an auth error,
@@ -133,10 +132,9 @@ def get_account_view_data(creds_dict, account_id):
     except Exception as e:
         return {'status': 'error', 'message': f'An unexpected error occurred: {e}'}
 
-# --- *** NEW FUNCTION *** ---
 def get_product_details(creds_dict, account_id, product_id):
     """
-    Fetches the full details for a single product.
+    Fetches the full details for a single product. (Used by dropdown)
     """
     try:
         service = _build_service(creds_dict)
@@ -161,6 +159,23 @@ def get_product_details(creds_dict, account_id, product_id):
             'image_link': product.get('imageLink'),
             'metadata': metadata
         }
+
+    except HttpError as e:
+        return _handle_api_error(e)
+    except Exception as e:
+        return {'status': 'error', 'message': f'An unexpected error occurred: {e}'}
+
+def get_full_product(creds_dict, account_id, product_id):
+    """
+    Fetches the complete, raw product resource for editing.
+    """
+    try:
+        service = _build_service(creds_dict)
+        
+        # Call the products.get() method
+        product = service.products().get(merchantId=account_id, productId=product_id).execute()
+        
+        return {'status': 'success', 'product': product}
 
     except HttpError as e:
         return _handle_api_error(e)
