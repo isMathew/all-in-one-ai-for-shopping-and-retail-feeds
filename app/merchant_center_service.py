@@ -18,120 +18,163 @@ def _handle_api_error(e):
     
     return {'status': 'error', 'message': f'An API error occurred: {e}'}
 
-# --- This is the main function for the /profile page ---
-def get_merchant_accounts(creds_dict):
+# --- This is for the /accounts page ---
+def get_account_hierarchy(creds_dict):
     """
-    Fetches ONLY the top-level Merchant Center accounts (MCAs or standalone)
-    the user has access to.
+    Fetches all top-level accounts (MCAs and standalone) AND their sub-accounts
+    and returns them as a nested list for the /accounts page.
     """
     try:
         service = _build_service(creds_dict)
+        
+        # 1. Get top-level account identifiers
         auth_info = service.accounts().authinfo().execute()
         account_identifiers = auth_info.get('accountIdentifiers', [])
         if not account_identifiers:
             return {'status': 'success', 'accounts': []}
 
-        top_level_account_ids = set()
+        # --- *** NEW LOGIC: Separate MCAs from Standalone *** ---
+        mca_ids = set()
+        standalone_ids = set()
+        
         for entry in account_identifiers:
-            if 'merchantId' in entry:
-                top_level_account_ids.add(entry['merchantId'])
             if 'aggregatorId' in entry:
-                top_level_account_ids.add(entry['aggregatorId'])
+                mca_ids.add(entry['aggregatorId'])
+            if 'merchantId' in entry:
+                standalone_ids.add(entry['merchantId'])
 
-        accounts_list = []
-        for acc_id in top_level_account_ids:
+        # Remove any sub-accounts that might be listed as standalone
+        # if their parent MCA is also present.
+        all_sub_account_ids = set()
+        mca_accounts_list = []
+        
+        # 2. Process all MCAs first
+        for acc_id in mca_ids:
             try:
                 account = service.accounts().get(merchantId=acc_id, accountId=acc_id).execute()
-                accounts_list.append({
+                account_entry = {
                     'id': account.get('id'),
                     'name': account.get('name', 'N/A'),
-                })
+                    'is_mca': True,
+                    'subaccounts': []
+                }
+                
+                # Fetch its sub-accounts
+                sub_accounts_request = service.accounts().list(merchantId=acc_id, maxResults=250)
+                sub_accounts_response = sub_accounts_request.execute()
+                
+                for sub in sub_accounts_response.get('resources', []):
+                    sub_id = sub.get('id')
+                    account_entry['subaccounts'].append({
+                        'id': sub_id,
+                        'name': sub.get('name', 'N/A')
+                    })
+                    all_sub_account_ids.add(sub_id) # Add to our set for de-duping
+                
+                mca_accounts_list.append(account_entry)
+
             except HttpError as e:
-                print(f"Skipping account {acc_id}: {e}")
+                print(f"Skipping MCA {acc_id}: {e}")
                 pass
         
-        return {'status': 'success', 'accounts': accounts_list}
+        # 3. Process standalone accounts
+        standalone_accounts_list = []
+        for acc_id in standalone_ids:
+            if acc_id in all_sub_account_ids:
+                # This was a sub-account we already processed. Skip it.
+                continue
+            
+            try:
+                account = service.accounts().get(merchantId=acc_id, accountId=acc_id).execute()
+                standalone_accounts_list.append({
+                    'id': account.get('id'),
+                    'name': account.get('name', 'N/A'),
+                    'is_mca': False,
+                    'subaccounts': []
+                })
+            except HttpError as e:
+                print(f"Skipping standalone account {acc_id}: {e}")
+                pass
+        
+        # 4. Combine the lists
+        return {'status': 'success', 'accounts': mca_accounts_list + standalone_accounts_list}
 
     except HttpError as e:
         return _handle_api_error(e)
     except Exception as e:
         return {'status': 'error', 'message': f'An unexpected error occurred: {e}'}
 
-# --- These are now internal helper functions ---
-def _get_products(service, account_id):
-    """Internal function to fetch products."""
-    products_request = service.products().list(merchantId=account_id, maxResults=100)
-    response = products_request.execute()
-    
-    products = []
-    for prod in response.get('resources', []):
-        products.append({
-            'id': prod.get('id'), 
-            'title': prod.get('title', 'N/A'),
-            'product_id': prod.get('offerId', 'N/A') # 'offerId' is the SKU
-        })
-    return products
-
-def _get_sub_accounts(service, mca_id):
-    """Internal function to fetch sub-accounts."""
-    sub_accounts_request = service.accounts().list(merchantId=mca_id, maxResults=250)
-    response = sub_accounts_request.execute()
-    
-    sub_accounts = []
-    for sub in response.get('resources', []):
-        sub_accounts.append({
-            'id': sub.get('id'), 
-            'name': sub.get('name', 'N/A')
-        })
-    return sub_accounts
-
-# --- This is the NEW "smart" function for the account view pages ---
-def get_account_view_data(creds_dict, account_id):
+# --- This is for the /products page dropdown ---
+def get_product_holding_accounts(creds_dict):
     """
-    Tries to get products. If it fails with an auth error,
-    it assumes the account is an MCA and gets sub-accounts.
+    Fetches a flat list of all accounts that can hold products
+    (standalone accounts + all sub-accounts).
+    Excludes MCAs.
     """
     try:
         service = _build_service(creds_dict)
+        # 1. Get the full hierarchy first
+        hierarchy_resp = get_account_hierarchy(creds_dict)
+        if hierarchy_resp['status'] == 'error':
+            return hierarchy_resp
         
-        # First, get the account's name for the title
-        account = service.accounts().get(merchantId=account_id, accountId=account_id).execute()
-        account_name = account.get('name', 'Account')
-
-        # --- This is the key logic ---
-        try:
-            # 1. Try to get products
-            products = _get_products(service, account_id)
-            # If successful, return a 'products' view
-            return {
-                'status': 'success',
-                'type': 'products',
-                'account_name': account_name,
-                'data': products
-            }
-            
-        except HttpError as e:
-            # 2. Check if it's the specific "access denied" error
-            error_details_str = str(e.resp.get('content', e))
-            if 'auth/account_access_denied' in error_details_str:
-                # 3. If yes, this is an MCA. Get sub-accounts instead.
-                sub_accounts = _get_sub_accounts(service, account_id)
-                # Return a 'subaccounts' view
-                return {
-                    'status': 'success',
-                    'type': 'subaccounts',
-                    'account_name': account_name,
-                    'data': sub_accounts
-                }
+        product_accounts = []
+        
+        for account in hierarchy_resp.get('accounts', []):
+            if account['is_mca']:
+                # This is an MCA, so add its sub-accounts
+                for sub in account['subaccounts']:
+                    product_accounts.append({
+                        'id': sub['id'],
+                        'name': f"{account['name']} &gt; {sub['name']}" # e.g., "MCA Name > Sub-account Name"
+                    })
             else:
-                # 4. If it's a *different* API error, raise it
-                raise e
+                # This is a standalone account
+                product_accounts.append({
+                    'id': account['id'],
+                    'name': account['name']
+                })
+
+        return {'status': 'success', 'accounts': product_accounts}
 
     except HttpError as e:
         return _handle_api_error(e)
     except Exception as e:
         return {'status': 'error', 'message': f'An unexpected error occurred: {e}'}
 
+
+# --- This is for the /api/get-products-for-account API endpoint ---
+def get_products_for_account(creds_dict, account_id):
+    """
+    Fetches the first 100 products for a specific account.
+    Returns an error if the account is an MCA.
+    """
+    try:
+        service = _build_service(creds_dict)
+        products_request = service.products().list(merchantId=account_id, maxResults=100)
+        response = products_request.execute()
+        
+        products = []
+        for prod in response.get('resources', []):
+            products.append({
+                'id': prod.get('id'), 
+                'title': prod.get('title', 'N/A'),
+                'product_id': prod.get('offerId', 'N/A')
+            })
+        
+        return {'status': 'success', 'products': products}
+
+    except HttpError as e:
+        # Check if it's the specific "access denied" error for MCAs
+        error_details_str = str(e.resp.get('content', e))
+        if 'auth/account_access_denied' in error_details_str:
+            return {'status': 'error', 'message': 'This is an MCA (Aggregator) account. Please select one of its sub-accounts to view products.'}
+        return _handle_api_error(e)
+    except Exception as e:
+        return {'status': 'error', 'message': f'An unexpected error occurred: {e}'}
+
+
+# --- This function is used by the product dropdown ---
 def get_product_details(creds_dict, account_id, product_id):
     """
     Fetches the full details for a single product. (Used by dropdown)
@@ -165,6 +208,7 @@ def get_product_details(creds_dict, account_id, product_id):
     except Exception as e:
         return {'status': 'error', 'message': f'An unexpected error occurred: {e}'}
 
+# --- This function is used by the edit page ---
 def get_full_product(creds_dict, account_id, product_id):
     """
     Fetches the complete, raw product resource for editing.

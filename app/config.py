@@ -7,7 +7,8 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 
 # --- Constants for local data storage ---
 USER_DATA_DIR = os.path.join(PROJECT_ROOT, "user_data")
-BASKET_FILE = "basket.json" 
+# --- UPDATED: Renamed "basket" to "feed_optimiser" ---
+OPTIMISER_FILE = "feed_optimiser.json" 
 SUPPLEMENTAL_FEEDS_DIR = "supplemental_feeds" 
 
 # --- OAuth 2.0 Setup ---

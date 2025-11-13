@@ -29,32 +29,33 @@ def get_feeds_dir():
         os.makedirs(feeds_dir)
     return feeds_dir
 
-def read_basket():
-    """Reads the user's basket from their basket.json file."""
+# --- UPDATED: Renamed functions and file path ---
+def read_optimiser():
+    """Reads the user's optimiser from their json file."""
     user_dir = get_user_dir()
     if not user_dir:
         return {}
-    basket_path = os.path.join(user_dir, config.BASKET_FILE)
-    if not os.path.exists(basket_path):
+    optimiser_path = os.path.join(user_dir, config.OPTIMISER_FILE)
+    if not os.path.exists(optimiser_path):
         return {}
     try:
-        with open(basket_path, 'r', encoding='utf-8') as f:
+        with open(optimiser_path, 'r', encoding='utf-8') as f:
             return json.load(f)
     except (IOError, json.JSONDecodeError) as e:
-        print(f"Error reading basket for user {session['user_id']}: {e}")
+        print(f"Error reading optimiser for user {session['user_id']}: {e}")
         return {}
 
-def write_basket(basket_data):
-    """Writes the user's basket data to their basket.json file."""
+def write_optimiser(optimiser_data):
+    """Writes the user's optimiser data to their json file."""
     user_dir = get_user_dir()
     if not user_dir:
         return
-    basket_path = os.path.join(user_dir, config.BASKET_FILE)
+    optimiser_path = os.path.join(user_dir, config.OPTIMISER_FILE)
     try:
-        with open(basket_path, 'w', encoding='utf-8') as f:
-            json.dump(basket_data, f, indent=4)
+        with open(optimiser_path, 'w', encoding='utf-8') as f:
+            json.dump(optimiser_data, f, indent=4)
     except IOError as e:
-        print(f"Error writing basket for user {session['user_id']}: {e}")
+        print(f"Error writing optimiser for user {session['user_id']}: {e}")
 
 def sanitize_filename(name):
     """Removes dangerous characters from a filename."""
@@ -63,5 +64,5 @@ def sanitize_filename(name):
     # Remove slashes
     name = name.replace('/', '').replace('\\', '')
     # Basic sanitization
-    name = re.sub(r'[^a-zA-Z0-9_-]', '_', name)
+    name = re.sub(r'[^a-zA-Z0-9_.-]', '_', name)
     return name
