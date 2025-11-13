@@ -7,7 +7,7 @@ from . import config # Import our new config file
 flow = Flow.from_client_secrets_file(
     config.client_secrets_path,
     scopes=config.SCOPES,
-    redirect_uri='https.127.0.0.1:8080/callback'
+    redirect_uri='https://127.0.0.1:8080/callback'
 )
 
 def create_app():

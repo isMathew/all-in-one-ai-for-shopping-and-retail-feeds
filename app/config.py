@@ -15,11 +15,12 @@ SUPPLEMENTAL_FEEDS_DIR = "supplemental_feeds"
 CLIENT_SECRETS_FILE = "client_secret.json"
 client_secrets_path = os.path.join(PROJECT_ROOT, CLIENT_SECRETS_FILE)
 
+# --- *** FIX: Corrected https. to https:// *** ---
 SCOPES = [
     'openid',
-    'https.www.googleapis.com/auth/userinfo.profile',
-    'https.www.googleapis.com/auth/userinfo.email',
-    'https.www.googleapis.com/auth/content'
+    'https://www.googleapis.com/auth/userinfo.profile',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/content'
 ]
 
 # --- Gemini API Setup ---

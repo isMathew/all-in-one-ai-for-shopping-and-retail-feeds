@@ -108,7 +108,8 @@ def callback():
         id_info = id_token.verify_oauth2_token(
             id_token=credentials.id_token,
             request=google.auth.transport.requests.Request(),
-            audience=flow.client_id
+            # --- *** FIX: Use flow.client_config['client_id'] *** ---
+            audience=flow.client_config['client_id']
         )
         
         user_id = id_info.get('sub')
